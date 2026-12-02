@@ -103,23 +103,31 @@ def _as(m, nr):
 
 
 def _datums(m):
-    """Datum per dag-kolom uit de kop van het beeld."""
-    uit = []
+    """Datum per dag-kolom uit de kop van het beeld.
+    Een misgelezen cijfer kan een datum eeuwen verschuiven. Daarom: alleen jaren 2000-2100,
+    en de drie kolommen moeten opeenvolgende dagen zijn. Minstens twee moeten het eens zijn."""
+    gelezen = []
     for d in range(3):
         xs = X0 + d * DAG_PX
         cijfers = ''.join(_herken(g) for _, g in _glyphs(m, 2, 22, xs + 40, xs + DAG_PX - 40) if g.shape[0] >= 7)
         try:
-            uit.append(dt.date(int(cijfers[4:8]), int(cijfers[2:4]), int(cijfers[0:2])))
+            if len(cijfers) != 8:
+                raise ValueError
+            dag = dt.date(int(cijfers[4:8]), int(cijfers[2:4]), int(cijfers[0:2]))
+            if not 2000 <= dag.year <= 2100:
+                raise ValueError
+            gelezen.append(dag - dt.timedelta(days=d))  # wat deze kolom zegt over de eerste dag
         except Exception:
-            uit.append(None)
-    # ontbrekende datum invullen vanuit een buur
-    for i in range(3):
-        if uit[i] is None:
-            for j in range(3):
-                if uit[j] is not None:
-                    uit[i] = uit[j] + dt.timedelta(days=i - j)
-                    break
-    return uit
+            pass
+    stemmen = {}
+    for b in gelezen:
+        stemmen[b] = stemmen.get(b, 0) + 1
+    if not stemmen:
+        return [None, None, None]
+    basis, n = max(stemmen.items(), key=lambda x: x[1])
+    if n < 2:
+        return [None, None, None]
+    return [basis + dt.timedelta(days=d) for d in range(3)]
 
 
 def _kleur(a, naam):
@@ -133,8 +141,10 @@ def _kleur(a, naam):
     return (g > 165) & (g - r > 70) & (g - b > 70)  # groen, feller dan het raster
 
 
-def lees(jpeg_bytes, soort):
-    """soort 'f' of 'a'. Geeft {'datums': [...], 'uren': {unix_uur: {'f1': .., ...}}}."""
+def lees(jpeg_bytes, soort, rond=None):
+    """soort 'f' of 'a'. rond: de datum waarop het beeld gemaakt is, als die bekend is;
+    de laatste dag op het beeld moet daar binnen drie dagen van liggen.
+    Geeft {'datums': [...], 'uren': {unix_uur: {'f1': .., ...}}}."""
     a = np.asarray(Image.open(io.BytesIO(jpeg_bytes)).convert('RGB')).astype(int)
     if a.shape[:2] != (340, 1006):
         raise ValueError(f'onverwachte beeldmaat {a.shape[1]}x{a.shape[0]}')
@@ -142,6 +152,8 @@ def lees(jpeg_bytes, soort):
     datums = _datums(m)
     if any(d is None for d in datums):
         raise ValueError('datums niet leesbaar')
+    if rond is not None and abs((datums[2] - rond).days) > 3:
+        raise ValueError(f'datum op het beeld ({datums[2]}) past niet bij de kopie ({rond})')
     plot = a[28:313, X0:X0 + 3 * DAG_PX]
     uren = {}
     assen = {}
@@ -179,8 +191,13 @@ def voeg_toe(reeks, uren):
             rij = {k: reeks[k][i] for k in VELDEN if k in reeks and reeks[k][i] is not None}
             if rij:
                 oud[reeks['t0'] + i] = rij
+    # vangnet: niets voor 2005 of meer dan twee dagen in de toekomst
+    lo = int(dt.datetime(2005, 1, 1, tzinfo=dt.timezone.utc).timestamp() // 3600)
+    hi = int(dt.datetime.now(dt.timezone.utc).timestamp() // 3600) + 48
     for u, rij in uren.items():
-        oud.setdefault(u, {}).update(rij)
+        if lo <= u <= hi:
+            oud.setdefault(u, {}).update(rij)
+    oud = {u: r for u, r in oud.items() if lo <= u <= hi}
     if not oud:
         return reeks or {}
     t0, t1 = min(oud), max(oud)

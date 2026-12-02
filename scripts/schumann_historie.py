@@ -33,8 +33,8 @@ NCK = {'f1': 'NCK_f1_1994-2014.txt', 'f2': 'NCK_f2_1994-2009.txt', 'f3': 'NCK_f3
 CDX = 'https://web.archive.org/cdx/search/cdx?url={}&output=json&fl=timestamp,digest&filter=statuscode:200&collapse=digest'
 RUW = 'https://web.archive.org/web/{}id_/{}'
 ADRESSEN = ['http://sosrff.tsu.ru/new/{}', 'https://sos70.ru/provider.php?file={}']
-BUDGET_S = 300
-VERSIE = 3
+BUDGET_S = int(os.environ.get('SCHUMANN_BUDGET', '300'))  # de aparte archief-run geeft hier ~50 minuten
+VERSIE = 4
 BEVROREN = '20250905'  # het oude adres staat sindsdien stil; latere kopieën zijn steeds hetzelfde oude beeld
 VELDEN = ['f1', 'f2', 'f3', 'f4', 'a1', 'a2', 'a3', 'a4']
 LEEG = -32768
@@ -149,6 +149,10 @@ def lees_archief(pad):
 
 
 def schrijf_archief(pad, uren):
+    # vangnet tegen een misgelezen datum: alleen 2005 tot twee dagen na nu
+    lo = int(dt.datetime(2005, 1, 1).timestamp() // 3600)
+    hi = int(nu_utc().timestamp() // 3600) + 48
+    uren = {u: r for u, r in uren.items() if lo <= u <= hi}
     if not uren:
         return
     t0, t1 = min(uren), max(uren)
@@ -169,7 +173,7 @@ def tomsk(log, staat):
     import digitaliseer
     if staat.get('versie') != VERSIE:
         staat.update({'versie': VERSIE, 'stapel': [], 'mislukt': {}, 'lijst_op': ''})
-    if staat.get('pauze_tot', '') > nu_utc().isoformat():
+    if staat.get('pauze_tot', '') > nu_utc().isoformat() and BUDGET_S <= 600:
         log['tomsk'] = {'pauze_tot': staat['pauze_tot'], 'nog_te_doen': len(staat.get('stapel', []))}
         return
     if not staat.get('stapel') or staat.get('lijst_op', '') < (nu_utc() - dt.timedelta(days=30)).strftime('%Y-%m-%d'):
@@ -180,10 +184,12 @@ def tomsk(log, staat):
         log['kopieen'] = {'srf': len(srf), 'sra': len(sra), 'te_doen': len(staat['stapel'])}
     pad = os.path.join(MAP, 'archief.json')
     uren = lees_archief(pad)
-    start, klaar = time.monotonic(), 0
+    start, klaar, geremd = time.monotonic(), 0, 0
+    data = None
     while staat['stapel'] and time.monotonic() - start < BUDGET_S:
         k = staat['stapel'].pop(0)
         t = k['srf'][0]
+        data = None
         try:
             for soort, sleutel in (('f', 'srf'), ('a', 'sra')):
                 if not k.get(sleutel):
@@ -194,7 +200,7 @@ def tomsk(log, staat):
                     data = gzip.decompress(data)
                 if not data.startswith(b'\xff\xd8'):
                     raise ValueError(f'geen beeld in het archief: {data[:40]!r}')
-                r = digitaliseer.lees(data, soort)
+                r = digitaliseer.lees(data, soort, rond=ts_dt(ts).date())
                 # het archief vult alleen aan; wat er al staat (live) blijft staan
                 for u, rij in r['uren'].items():
                     bestaand = uren.setdefault(u, {})
@@ -208,10 +214,24 @@ def tomsk(log, staat):
             if isinstance(e, OSError) and not isinstance(e, urllib.error.HTTPError) or \
                     (isinstance(e, urllib.error.HTTPError) and (e.code == 429 or e.code >= 500)):
                 staat['stapel'].insert(0, k)
-                staat['pauze_tot'] = (nu_utc() + dt.timedelta(hours=1)).isoformat()
                 log.setdefault('afgeremd', tekst)
+                geremd += 1
+                over = BUDGET_S - (time.monotonic() - start)
+                # lange run: even wachten en opnieuw; korte run of te vaak geweigerd: een uur pauze
+                if over > 300 and geremd < 12:
+                    time.sleep(min(60 * geremd, 240))
+                    continue
+                staat['pauze_tot'] = (nu_utc() + dt.timedelta(hours=1)).isoformat()
                 break
             staat.setdefault('mislukt', {})[t] = tekst
+            # beelden die wel binnenkomen maar niet te lezen zijn: een paar bewaren om te bekijken
+            if data and data[:2] == b'\xff\xd8':
+                d = os.path.join(MAP, 'mislukt')
+                os.makedirs(d, exist_ok=True)
+                if len(os.listdir(d)) < 6:
+                    with open(os.path.join(d, f'{t}.jpg'), 'wb') as f:
+                        f.write(data)
+        geremd = 0 if klaar and geremd and data else geremd
         time.sleep(5)  # het archief wil rustig aan: ruim onder 15 verzoeken per minuut
     schrijf_archief(pad, uren)
     log['tomsk'] = {'verwerkt_deze_run': klaar, 'nog_te_doen': len(staat['stapel']),

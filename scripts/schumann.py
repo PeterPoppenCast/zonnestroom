@@ -14,6 +14,7 @@ Bron: sos70.ru (de huidige plek van Tomsk). Het oude adres sosrff.tsu.ru/new/
 staat sinds 1 september 2025 stil en is alleen nog reserve.
 Wat er gebeurde staat in data/schumann.json.
 """
+import datetime as dt
 import os
 import subprocess
 import tempfile
@@ -67,7 +68,7 @@ def leesuit(ruw, log, nu):
         if naam not in ruw:
             continue
         try:
-            r = digitaliseer.lees(ruw[naam], soort)
+            r = digitaliseer.lees(ruw[naam], soort, rond=(nu + dt.timedelta(hours=7)).date())
             for u, rij in r['uren'].items():
                 uren.setdefault(u, {}).update(rij)
             info[naam] = {'datums': r['datums'], 'assen': r['assen'], 'uren': len(r['uren'])}
