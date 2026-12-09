@@ -1,1 +1,1 @@
-{"run":"2026-12-08T04:14:51Z","fouten":["URLError: <urlopen error _ssl.c:994: The handshake operation timed out>"]}
+{"run":"2026-12-09T02:29:25Z","fouten":["URLError: <urlopen error [Errno 101] Network is unreachable>"]}
